@@ -26,7 +26,7 @@ svg,video{width:100%;background:var(--card);border-radius:10px}svg{height:140px}
 dialog{width:min(95vw,420px);border:0;border-radius:12px;background:var(--bg);color:var(--ink)}
 dialog label{display:block;margin:6px 0}dialog input,dialog select{width:100%}
 </style></head><body>
-<small>Version 9</small><main id="app"></main><p id="msg" role="status"></p>
+<small>Version 11</small><main id="app"></main><p id="msg" role="status"></p>
 <nav><button data-tab="sets">Sammlung</button><button data-tab="find">Suchen</button><button data-tab="port">Portfolio</button><button data-tab="scan">Scannen</button></nav>
 <dialog id="dlg"></dialog>
 <script src="https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js"></script>
@@ -79,7 +79,7 @@ async function loadPic(el){
 const delta=c=>{const d=((c.price||0)-(c.start??c.price??0))*c.qty,p=c.start?(c.price/c.start-1)*100:0;return{d,p}};
 function tile(k,c,kind){
   const{d,p}=delta(c);
-  return`<div class="t" data-edit="${esc(k)}" data-kind="${kind}">${pic(c)}<b>${esc(c.name)}</b><br>${c.qty} × ${c.price==null?'kein Preis':eur(c.price)}<br><span class="${d<0?'down':'up'}">${d<0?'':'+'}${eur(d)} (${p<0?'':'+'}${p.toFixed(1).replace('.',',')} %)</span></div>`;
+  return`<div class="t" data-edit="${esc(k)}" data-kind="${kind}">${pic(c)}<b>${esc(c.name)}</b><br>${c.qty} × ${c.price==null?'kein Preis':eur(c.price)}${c.us?' (US)':''}<br><span class="${d<0?'down':'up'}">${d<0?'':'+'}${eur(d)} (${p<0?'':'+'}${p.toFixed(1).replace('.',',')} %)</span></div>`;
 }
 const btn=(a,v,t,on)=>`<button data-${a}="${v}" class="${on?'on':''}">${t}</button>`;
 
@@ -223,6 +223,18 @@ async function find(){
   }catch(e){$('hint').textContent='Suche fehlgeschlagen.'}
 }
 const market=(c,j)=>{const p=j.pricing?.cardmarket||{},a=['trend','avg','avg30','low'],b=a.map(k=>k+'-holo');return(c.reverse?b:[...a,...b]).map(k=>p[k]).find(v=>v>0)??null};
+async function usPrice(j,reverse){
+  const t=j.pricing?.tcgplayer||{},keys=reverse?['reverse-holofoil','reverse']:['holofoil','normal','holo'];
+  const usd=keys.map(k=>t[k]?.marketPrice??t[k]?.midPrice).find(v=>v>0);
+  if(!usd)return null;
+  const rate=(await get('https://api.frankfurter.app/latest?from=USD&to=EUR')).rates.EUR;
+  return Math.round(usd*rate*100)/100;
+}
+async function priceOf(c,j){
+  let p=market(c,j);c.us=false;
+  if(p==null)try{p=await usPrice(j,c.reverse);if(p==null&&c.lang!=='en')p=await usPrice(await get(api('en','cards/'+encodeURIComponent(c.id))),c.reverse);c.us=p!=null}catch(e){}
+  return p;
+}
 async function card(lang,id){
   const j=await get(api(lang,'cards/'+encodeURIComponent(id)));
   if(market({},j)==null&&lang!=='en')try{return{...j,pricing:(await get(api('en','cards/'+encodeURIComponent(id)))).pricing}}catch(e){}
@@ -239,7 +251,7 @@ async function submit(e){
     try{
       const j=await card(v.lang,v.id);
       Object.assign(c,{id:j.id,localId:j.localId,name:j.name,image:j.image,reverse:!!v.reverse,setId:j.set.id,setName:j.set.name,setTotal:j.set.cardCount.total});
-      c.price=market(c,j);
+      c.price=await priceOf(c,j);
     }catch(x){return $('hint').textContent='Karte konnte nicht geladen werden.'}
     k=[c.id,c.reverse?'r':'',v.lang==='de'?'':v.lang,v.cond==='NM'?'':v.cond].filter(Boolean).join('|');
   }
@@ -269,9 +281,13 @@ async function refresh(){
   const list=Object.values(data.cards).filter(c=>!c.manual);
   let ok=0;say('Preise werden geladen …');
   for(let i=0;i<list.length;i+=6)await Promise.all(list.slice(i,i+6).map(async c=>{
-    try{const p=market(c,await card(c.lang,c.id));if(p!==null){c.price=p;c.start??=p}ok++}catch(e){}
+    try{const p=await priceOf(c,await card(c.lang,c.id));if(p!==null){c.price=p;c.start??=p}ok++}catch(e){}
   }));
   try{const all=await get('sealed.json?'+today());for(const c of Object.values(data.sealed)){const x=all.find(x=>x.id===c.pid),p=x?.price;c.image||=x?.img;if(p!=null){c.price=p;c.start??=p}}}catch(e){}
+  try{
+    const days=await get('preise.json?'+today()),last=days[Object.keys(days).sort().at(-1)];
+    for(const[k,c]of Object.entries(data.cards))if((c.price==null||c.us)&&last[k]){c.price=last[k];c.start??=last[k];c.us=false}
+  }catch(e){}
   if(ok||!list.length){if(ok===list.length)data.updated=today();save()}
   say(`${ok} von ${list.length} Preisen geprüft`);if(!$('dlg').open&&tab==='port')render();
 }

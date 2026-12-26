@@ -48,6 +48,33 @@ try {
 } catch (e) { console.log('Bilder nicht geladen: ' + e.message); }
 await writeFile('sealed.json', JSON.stringify(sealed));
 
+// Untersets ohne Cardmarket-Zuordnung: direkt in Cardmarkets Kartenliste suchen
+const {products: singles} = await json(`${base}/productList/products_singles_6.json`);
+const api = 'https://api.tcgdex.net/v2/en';
+const expansions = {};
+async function expansionOf(set) {
+  const parent = set === 'sma' ? 'sm115' : set.replace(/(tg|gg)$/, '');
+  if (!(parent in expansions)) {
+    expansions[parent] = null;
+    for (const c of (await json(`${api}/sets/${parent}`)).cards.slice(0, 8)) {
+      const id = (await json(`${api}/cards/${c.id}`)).pricing?.cardmarket?.idProduct;
+      const hit = singles.find(p => p.idProduct === id);
+      if (hit) { expansions[parent] = hit.idExpansion; break; }
+    }
+  }
+  return expansions[parent];
+}
+async function direct(c) {
+  const card = await json(`${api}/cards/${encodeURIComponent(c.id)}`);
+  const expansion = await expansionOf(c.id.slice(0, c.id.lastIndexOf('-')));
+  const moves = [...(card.abilities || []), ...(card.attacks || [])].map(x => x.name);
+  const hits = singles.filter(p => p.idExpansion === expansion &&
+    (p.name === card.name || p.name.startsWith(card.name + ' [')) && moves.every(m => p.name.includes(m)));
+  if (hits.length !== 1) return null;
+  const g = guide.get(hits[0].idProduct);
+  return (c.reverse ? g?.['trend-holo'] : g?.trend || g?.['trend-holo']) || null;
+}
+
 const own = await local('sammlung.json', null);
 if (own) {
   const prices = {};
@@ -60,6 +87,14 @@ if (own) {
         const a = ['trend', 'avg', 'avg30', 'low'], b = a.map(k => k + '-holo');
         value = (c.reverse ? b : [...a, ...b]).map(k => p[k]).find(v => v > 0);
         if (value) break;
+      }
+      if (!value) value = await direct(c).catch(() => null);
+      if (!value) {
+        const card = await json(`https://api.tcgdex.net/v2/en/cards/${encodeURIComponent(c.id)}`);
+        const t = card.pricing?.tcgplayer || {};
+        const keys = c.reverse ? ['reverse-holofoil', 'reverse'] : ['holofoil', 'normal', 'holo'];
+        const usd = keys.map(k => t[k]?.marketPrice ?? t[k]?.midPrice).find(v => v > 0);
+        if (usd) value = Math.round(usd * (await json('https://api.frankfurter.app/latest?from=USD&to=EUR')).rates.EUR * 100) / 100;
       }
       if (value != null) prices[key] = value;
     } catch (e) { console.log(`Fehler bei ${c.id}: ${e.message}`); }
